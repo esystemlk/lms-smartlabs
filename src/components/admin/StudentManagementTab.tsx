@@ -7,6 +7,7 @@ import { enrollmentService } from "@/services/enrollmentService";
 import { courseService } from "@/services/courseService";
 import { usageService, UserUsage, formatDuration } from "@/services/usageService";
 import { useToast } from "@/components/ui/Toast";
+import * as XLSX from "xlsx";
 import { 
   Search, 
   Filter, 
@@ -56,6 +57,7 @@ export function StudentManagementTab() {
   const [selectedCourseId, setSelectedCourseId] = useState<string>("all");
   const [selectedBatchId, setSelectedBatchId] = useState<string>("all");
   const [selectedTimeSlotId, setSelectedTimeSlotId] = useState<string>("all");
+  const [selectedMonth, setSelectedMonth] = useState<string>("all"); // "YYYY-MM" of enrolledAt
 
   // Management State
   const [selectedEnrollment, setSelectedEnrollment] = useState<Enrollment | null>(null);
@@ -187,6 +189,22 @@ export function StudentManagementTab() {
     }
   };
 
+  // Firestore Timestamp | Date | string -> "YYYY-MM" (local time), "" if missing
+  const enrolledMonth = (e: Enrollment) => {
+    const v = e.enrolledAt;
+    const d = v?.toDate ? v.toDate() : v ? new Date(v) : null;
+    if (!d || isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  };
+
+  const monthOptions = useMemo(
+    () => [...new Set(enrollments.map(enrolledMonth).filter(Boolean))].sort().reverse(),
+    [enrollments]
+  );
+
+  const monthLabel = (m: string) =>
+    new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, 1).toLocaleString("en-US", { month: "long", year: "numeric" });
+
   // Filtered Students/Enrollments
   const displayData = useMemo(() => {
     return enrollments.filter(enrollment => {
@@ -204,9 +222,39 @@ export function StudentManagementTab() {
       // 4. Filter by Time Slot
       const matchesTimeSlot = selectedTimeSlotId === "all" || enrollment.timeSlotId === selectedTimeSlotId;
 
-      return matchesSearch && matchesCourse && matchesBatch && matchesTimeSlot;
+      // 5. Filter by enrollment month
+      const matchesMonth = selectedMonth === "all" || enrolledMonth(enrollment) === selectedMonth;
+
+      return matchesSearch && matchesCourse && matchesBatch && matchesTimeSlot && matchesMonth;
     });
-  }, [enrollments, searchTerm, selectedCourseId, selectedBatchId, selectedTimeSlotId]);
+  }, [enrollments, searchTerm, selectedCourseId, selectedBatchId, selectedTimeSlotId, selectedMonth]);
+
+  const handleExport = () => {
+    const usersById = new Map(users.map(u => [u.uid, u]));
+    const rows = displayData.map(e => {
+      const v = e.enrolledAt;
+      const d = v?.toDate ? v.toDate() : v ? new Date(v) : null;
+      const u = usersById.get(e.userId);
+      return {
+        "Name": e.userName,
+        "Email": e.userEmail,
+        "Contact": u?.contact || "",
+        "Course": e.courseTitle,
+        "Batch": e.batchName,
+        "Time Slot": e.timeSlotLabel || "",
+        "Status": e.status,
+        "Payment Method": e.paymentMethod,
+        "Amount": e.paidAmount ?? e.amount ?? "",
+        "Enrolled On": d && !isNaN(d.getTime()) ? d.toLocaleDateString("en-GB") : "",
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Enrollments");
+    const course = courses.find(c => c.id === selectedCourseId)?.title || "all_courses";
+    const month = selectedMonth === "all" ? "all_months" : selectedMonth;
+    XLSX.writeFile(wb, `enrollments_${course.replace(/[^a-z0-9]/gi, "_").toLowerCase()}_${month}.xlsx`);
+  };
 
   // Available Time Slots for selected batch
   const availableTimeSlots = useMemo(() => {
@@ -286,6 +334,20 @@ export function StudentManagementTab() {
             </select>
           </div>
 
+          {/* Enrollment Month Filter */}
+          <div className="md:w-64">
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-brand-blue/20 focus:border-brand-blue transition-all appearance-none bg-white cursor-pointer"
+            >
+              <option value="all">All Months</option>
+              {monthOptions.map(m => (
+                <option key={m} value={m}>{monthLabel(m)}</option>
+              ))}
+            </select>
+          </div>
+
           <Button 
             variant="ghost" 
             onClick={() => {
@@ -293,10 +355,15 @@ export function StudentManagementTab() {
               setSelectedCourseId("all");
               setSelectedBatchId("all");
               setSelectedTimeSlotId("all");
+              setSelectedMonth("all");
             }}
             className="text-gray-500"
           >
             Clear Filters
+          </Button>
+
+          <Button onClick={handleExport} disabled={displayData.length === 0}>
+            Export Excel ({displayData.length})
           </Button>
         </div>
       </div>
