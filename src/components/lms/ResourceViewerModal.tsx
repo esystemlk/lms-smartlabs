@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { auth } from "@/lib/firebase";
 import { Resource } from "@/lib/types";
 import { X, FileText, AlertCircle, Loader2, RefreshCw, ExternalLink, Download } from "lucide-react";
 
@@ -9,7 +10,53 @@ interface ResourceViewerModalProps {
   onClose: () => void;
 }
 
+/** Loads the PDF through the LMS address (some networks block Firebase Storage); falls back to the direct link. */
+function PdfViewer({ resource, onLoaded }: { resource: Resource; onLoaded: (blobUrl: string | null) => void }) {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    let blobUrl: string | null = null;
+    (async () => {
+      try {
+        const token = await auth.currentUser?.getIdToken();
+        const res = await fetch(`/api/resources/${encodeURIComponent(resource.id)}/file`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: abort.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.arrayBuffer();
+        if (abort.signal.aborted) return;
+        blobUrl = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
+        onLoaded(blobUrl);
+        setSrc(blobUrl);
+      } catch (e) {
+        if (abort.signal.aborted) return;
+        console.error("PDF through LMS failed, using the direct link:", e);
+        setSrc(resource.url);
+      }
+    })();
+    return () => {
+      abort.abort();
+      onLoaded(null);
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [resource.id, resource.url, onLoaded]);
+
+  if (!src) return <div className="h-full flex items-center justify-center" role="status" aria-label="Loading PDF"><Loader2 className="animate-spin text-brand-blue" /></div>;
+  return (
+    <iframe
+      src={`${src}#toolbar=0&navpanes=0&scrollbar=0`}
+      className="w-full h-full rounded-lg bg-gray-100 border-none shadow-inner"
+      title={resource.title}
+      onContextMenu={(e) => e.preventDefault()}
+    />
+  );
+}
+
 export function ResourceViewerModal({ resource, onClose }: ResourceViewerModalProps) {
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   if (!resource) return null;
 
   useEffect(() => {
@@ -59,12 +106,7 @@ export function ResourceViewerModal({ resource, onClose }: ResourceViewerModalPr
       case 'pdf':
         return (
           <div className="w-full h-full flex flex-col">
-            <iframe
-              src={`${resource.url}#toolbar=0&navpanes=0&scrollbar=0`}
-              className="w-full h-full rounded-lg bg-gray-100 border-none shadow-inner"
-              title={resource.title}
-              onContextMenu={(e) => e.preventDefault()}
-            />
+            <PdfViewer resource={resource} onLoaded={setPdfBlobUrl} />
             <div className="mt-2 text-center">
               <p className="text-[10px] text-gray-400">Secure Preview Mode</p>
             </div>
@@ -335,7 +377,7 @@ export function ResourceViewerModal({ resource, onClose }: ResourceViewerModalPr
           </h3>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => window.open(resource.url, '_blank')}
+              onClick={() => window.open(pdfBlobUrl || resource.url, '_blank')}
               className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors text-brand-blue"
               title="Download / Open Original"
             >
