@@ -4,17 +4,21 @@ import { useEffect, useState, useRef } from "react";
 import { grammarService, GrammarClass } from "@/services/grammarService";
 import { bunnyService } from "@/services/bunnyService";
 import { courseService } from "@/services/courseService";
+import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/Button";
 import {
   Loader2, Upload, Trash2, Check, Search, RefreshCw, Video,
-  Eye, EyeOff, Plus, BookText,
+  Eye, EyeOff, Plus, BookText, Download,
 } from "lucide-react";
 
 interface BunnyVideo { guid: string; title: string; length?: number; thumbnailUrl?: string }
 
 export function GrammarManagerTab() {
   const { toast } = useToast();
+  const { userData } = useAuth();
+  const isAdmin = ["admin", "superadmin", "developer"].includes(userData?.role || "");
+  const [downloads, setDownloads] = useState<Record<string, string>>({}); // class id -> progress text
   const [tab, setTab] = useState<"manage" | "library" | "upload">("manage");
   const [classes, setClasses] = useState<GrammarClass[]>([]);
   const [bunnyVideos, setBunnyVideos] = useState<BunnyVideo[]>([]);
@@ -209,6 +213,55 @@ export function GrammarManagerTab() {
     toast("Removed", "success");
   };
 
+  const handleDownload = async (c: GrammarClass) => {
+    const id = c.id!;
+    const progress = (text: string) => setDownloads((prev) => ({ ...prev, [id]: text }));
+    progress("...");
+    try {
+      const url = await bunnyService.getBestDownloadUrl(c.bunnyVideoId);
+      const picker = (window as any).showSaveFilePicker;
+      const abort = new AbortController();
+      // Chrome/Edge: stream straight to disk under the class title. Fails when Bunny does not allow cross-site reads.
+      const res = picker ? await fetch(url, { signal: abort.signal }).catch(() => null) : null;
+      if (!res?.body) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.click();
+        toast("Video opened in a new tab. Use the ⋮ menu on the video and choose Download.", "info", 10000);
+        return;
+      }
+      if (!res.ok) throw new Error(`Bunny refused the download (error ${res.status}). Check the security settings of the video library.`);
+
+      const name = c.title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").trim() || "grammar-class";
+      let out: any;
+      try {
+        const file = await picker.call(window, { suggestedName: `${name}.mp4` });
+        out = await file.createWritable();
+      } catch (e) {
+        abort.abort();
+        throw e;
+      }
+      const total = Number(res.headers.get("content-length")) || 0;
+      let done = 0;
+      await res.body
+        .pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, ctrl) {
+            done += chunk.byteLength;
+            progress(total ? `${Math.floor((done / total) * 100)}%` : `${Math.round(done / 1e6)} MB`);
+            ctrl.enqueue(chunk);
+          },
+        }))
+        .pipeTo(out);
+      toast(`Downloaded "${c.title}"`, "success");
+    } catch (e: any) {
+      if (e?.name !== "AbortError") toast(e?.message || "Download failed", "error"); // AbortError = admin closed the save box
+    } finally {
+      setDownloads(({ [id]: _, ...rest }) => rest);
+    }
+  };
+
   const handleToggle = async (c: GrammarClass) => {
     await grammarService.toggleStatus(c.id!, !c.active);
     setClasses((prev) => prev.map((x) => (x.id === c.id ? { ...x, active: !x.active } : x)));
@@ -272,6 +325,17 @@ export function GrammarManagerTab() {
                     {c.category || "Uncategorized"} · {c.views || 0} views {c.active ? "" : "· Hidden"}
                   </p>
                 </div>
+                {isAdmin && (
+                  <button
+                    onClick={() => handleDownload(c)}
+                    disabled={!!downloads[c.id!]}
+                    className="p-2 text-gray-400 hover:text-brand-blue disabled:text-brand-blue text-xs font-semibold tabular-nums"
+                    title="Download video"
+                    aria-label={`Download ${c.title}`}
+                  >
+                    {downloads[c.id!] || <Download size={16} />}
+                  </button>
+                )}
                 <button onClick={() => handleRename(c)} className="p-2 text-gray-400 hover:text-brand-blue" title="Edit">✎</button>
                 <button onClick={() => handleToggle(c)} className="p-2 text-gray-400 hover:text-amber-600" title={c.active ? "Hide" : "Show"}>
                   {c.active ? <Eye size={16} /> : <EyeOff size={16} />}

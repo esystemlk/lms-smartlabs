@@ -3,6 +3,13 @@ import { doc, getDoc } from "firebase/firestore";
 
 const BUNNY_STREAM_URL = "https://video.bunnycdn.com/library";
 
+/** File name inside a Bunny video's folder to download, or "" when there is none. */
+export function pickDownloadFile(video: { hasMP4Fallback?: boolean; hasOriginal?: boolean; availableResolutions?: string | null }) {
+  const heights = (video.availableResolutions || "").split(",").map((r) => parseInt(r, 10)).filter((h) => h > 0 && h <= 1080);
+  if (video.hasMP4Fallback && heights.length) return `play_${Math.max(...heights)}p.mp4`;
+  return video.hasOriginal ? "original" : "";
+}
+
 export const bunnyService = {
   async getSettings() {
     const docRef = doc(db, "settings", "general");
@@ -126,6 +133,25 @@ export const bunnyService = {
     if (!cdnHostname) return "";
     const host = cdnHostname.replace(/^https?:\/\//, "").replace(/\/+$/, "");
     return `https://${host}/${videoId}/play_${quality}.mp4`;
+  },
+
+  /**
+   * Ask Bunny which files this video really has and return the best one: the largest MP4
+   * (1080p or lower), else the original upload. Throws a message the admin can act on.
+   */
+  async getBestDownloadUrl(videoId: string): Promise<string> {
+    if (videoId.startsWith("http")) return videoId;
+    const { bunnyLibraryId, bunnyApiKey, bunnyCdnHostname } = await this.getSettings();
+    if (!bunnyCdnHostname) throw new Error("Set the Bunny CDN Hostname in Settings to enable downloads.");
+
+    const res = await fetch(`${BUNNY_STREAM_URL}/${bunnyLibraryId}/videos/${videoId}`, {
+      headers: { "AccessKey": bunnyApiKey, "Accept": "application/json" },
+    });
+    if (res.status === 404) throw new Error("This video is no longer in Bunny.");
+    if (!res.ok) throw new Error("Could not check this video in Bunny.");
+    const path = pickDownloadFile(await res.json());
+    if (!path) throw new Error("Bunny has no downloadable file for this video. Turn on MP4 Fallback in Bunny, then re-encode it or upload it again.");
+    return `https://${bunnyCdnHostname.replace(/^https?:\/\//, "").replace(/\/+$/, "")}/${videoId}/${path}`;
   },
 
   getVideoUrl(videoId: string, _cdnHostname?: string) {
